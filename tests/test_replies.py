@@ -32,6 +32,7 @@ class Replies(unittest.TestCase):
         for text in [v for v in vars(Chat).values() if isinstance(v, str)] + [
             "<b>A & B</b>", Chat.LOG_HEAD+"\n</pre> & hello", "👥 <a> & 🎲",
         ]:
+            self.assertNotIn(chr(92) + "n", text)
             root = ElementTree.fromstring("<root>"+t.render(text)+"</root>")
             self.assertEqual("".join(root.itertext()), text)
 
