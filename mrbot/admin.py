@@ -9,7 +9,7 @@ from . import users
 from .config import ROOT, log
 from .fmt import human_delta, local, now, parse_dt
 from .state import attempt_status, read_state
-from .texts import Chat
+from .texts import Chat, Cli
 
 BOT = str(ROOT / "bot.py")
 ADMIN = "/usr/local/sbin/magicrust-admin"
@@ -18,8 +18,6 @@ LIMIT = 3500
 LOG_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s+\w+\s+", re.M)
 
 FORCE_WORDS = {"force", "--force", "-f", "now", "сейчас", "давай"}
-
-NOISE = re.compile(r"^(запускаю Chromium|HEADLESS=0)")
 
 
 def strip_log_prefix(text: str) -> str:
@@ -30,7 +28,8 @@ def execute(argv: list[str], timeout: int = 600) -> tuple[int | None, str]:
     log.info("выполняю по команде из Telegram: %s", " ".join(argv))
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout, cwd=str(ROOT)
+            argv, capture_output=True, text=True, timeout=timeout, cwd=str(ROOT),
+            env={**os.environ, "MR_MANUAL_REPLY": "1"},
         )
     except FileNotFoundError:
         return None, Chat.NO_PROGRAM.format(program=argv[0])
@@ -65,7 +64,7 @@ def attempt(args: list[str], account: users.Account) -> str:
         return Chat.TOO_EARLY.format(when=local(nxt), left=human_delta(nxt))
 
     was_open = state.get("last_open")
-    code, raw = execute(
+    code, _ = execute(
         [sys.executable, BOT, "run"] + whose(account) + (["--force"] if force else [])
     )
     fresh = read_state(account)
@@ -84,24 +83,33 @@ def attempt(args: list[str], account: users.Account) -> str:
         return Chat.FAILED_SESSION
     if code == 0 and "перезарядка" in attempt_status(fresh).lower():
         return Chat.FAILED_COOLDOWN + when
-    return Chat.FAILED_UNKNOWN.format(details=raw or Chat.FAILED_SILENT) + when
+    return Chat.FAILED_UNKNOWN + when
 
 
 def check(account: users.Account) -> str:
-    output = run_command([sys.executable, BOT, "status"] + whose(account))
-    lines = [line for line in output.splitlines() if not NOISE.match(line)]
-    return re.sub(r":[ ]{2,}", ": ", "\n".join(lines).strip())
+    code, output = execute([sys.executable, BOT, "status"] + whose(account))
+    prefix = Cli.SESSION_OK.format(nickname="")
+    for line in output.splitlines():
+        if code == 0 and line.startswith(prefix):
+            return Chat.CHECK_OK.format(nickname=line.removeprefix(prefix))
+        if line.startswith(Cli.SESSION_NONE.split("{")[0]):
+            return Chat.FAILED_SESSION
+    return Chat.CHECK_FAILED
 
 
 def timer() -> str:
+    if os.getenv("MR_TIMER_DESCRIPTION"):
+        return Chat.TIMER_HEAD + os.environ["MR_TIMER_DESCRIPTION"]
     output = run_command(
         ["systemctl", "list-timers", "magicrust-case.timer", "--no-pager"], timeout=30
     )
     lines = [line for line in output.splitlines() if "timers listed" not in line]
-    return "\n".join(lines).strip() or output
+    return Chat.TIMER_HEAD + ("\n".join(lines).strip() or output)
 
 
 def version() -> str:
+    if os.getenv("MR_BUILD"):
+        return os.environ["MR_BUILD"]
     code, output = execute(
         ["git", "-C", str(ROOT), "log", "-1", "--format=%h %s (%cd)", "--date=short"],
         timeout=30,
@@ -124,4 +132,9 @@ def privileged(action: str) -> str:
 
 
 def import_cookies(path: str, account: users.Account) -> str:
-    return run_command([sys.executable, BOT, "import-cookies", path] + whose(account))
+    code, output = execute([sys.executable, BOT, "import-cookies", path] + whose(account))
+    if code == 0:
+        return Chat.IMPORTED
+    if Cli.COOKIES_GUEST in output:
+        return Chat.GUEST
+    return Chat.IMPORT_FAILED

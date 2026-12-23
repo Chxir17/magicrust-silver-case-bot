@@ -23,6 +23,8 @@ def human_delta(dt: datetime) -> str:
     seconds = int((dt - now()).total_seconds())
     if seconds <= 0:
         return Time.NOW
+    if seconds < 60:
+        return "меньше минуты"
     hours, rem = divmod(seconds, 3600)
     minutes = rem // 60
     if hours:

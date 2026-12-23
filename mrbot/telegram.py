@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+from html import escape
+import os
 import time
 import urllib.parse
 import urllib.request
@@ -39,17 +41,54 @@ def notify(text: str, chat_id: str | None = None) -> None:
     target = str(chat_id or "") or next(iter(users.admin_ids()), "")
     if not target:
         return
-    tg_api(
-        "sendMessage",
-        http_timeout=15,
-        chat_id=target,
-        text=text,
-        disable_web_page_preview="true",
-    )
+    for chunk in chunks(text):
+        tg_api(
+            "sendMessage", http_timeout=15, chat_id=target,
+            text=render(chunk), parse_mode="HTML", disable_web_page_preview="true",
+        )
+
+
+def chunks(text: str):
+    """Split before escaping, keeping rows intact and counting UTF-16 units."""
+    size = 0
+    start = boundary = 0
+    for i, char in enumerate(text):
+        size += 2 if ord(char) > 65535 else 1
+        if size > 4000:
+            end = boundary if boundary > start else i
+            yield text[start:end]
+            start = end
+            size = len(text[start:i+1].encode("utf-16-le")) // 2
+        if char == "\n":
+            boundary = i + 1
+    if text[start:].strip():
+        yield text[start:]
+
+
+def render(text: str) -> str:
+    """Only add Telegram markup after escaping the entire input."""
+    title, _, body = text.partition("\n")
+    if title == Chat.LOG_HEAD and body:
+        return f"<b>{title}</b>\n<pre>{escape(body, quote=False)}</pre>"
+    lines = []
+    for line in text.split("\n"):
+        safe = escape(line, quote=False)
+        if line.startswith(tuple("🪙🔑📊🎁👥⚙👤📥🏆✅⏳⚠🔒📋⌛❔📎ℹ🕒")):
+            safe = f"<b>{safe}</b>"
+        elif line.startswith("/approve ") and line[9:].isdigit():
+            safe = f"<code>{safe}</code>"
+        elif line in ("python3 get-cookies.py", "python get-cookies.py"):
+            safe = f"<code>{safe}</code>"
+        elif "magicrust_session" in line:
+            safe = safe.replace("magicrust_session", "<code>magicrust_session</code>")
+        lines.append(safe)
+    return "\n".join(lines)
 
 
 def notify_owner(text: str) -> None:
     """Сообщение владельцу того аккаунта, с которым идёт работа сейчас."""
+    if os.getenv("MR_MANUAL_REPLY") == "1":
+        return
     notify(text, chat_id=users.current().chat_id or None)
 
 
@@ -78,7 +117,7 @@ def send_file(chat_id: str, path: Path, caption: str = "") -> bool:
     boundary = uuid.uuid4().hex
     try:
         body = multipart(
-            {"chat_id": chat_id, "caption": caption},
+            {"chat_id": chat_id, "caption": render(caption), "parse_mode": "HTML"},
             path.name,
             path.read_bytes(),
             boundary,
@@ -157,28 +196,27 @@ def send_cookie_tool(chat_id: str) -> None:
 def status_text(account: users.Account) -> str:
     state = read_state(account)
     lines = []
-
+    nxt = parse_dt(state.get("next_attempt"))
     if not account.profile_dir.exists():
         lines.append(Chat.NO_SESSION_YET)
-
-    last = parse_dt(state.get("last_open"))
-    lines.append(Chat.LAST_OPEN.format(when=local(last)) if last else Chat.NEVER_OPENED)
-
-    nxt = parse_dt(state.get("next_attempt"))
-    if nxt:
+    else:
         lines.append(
             Chat.NEXT_TRY.format(when=local(nxt), left=human_delta(nxt))
-            if nxt > now()
+            if nxt and nxt > now()
             else Chat.NEXT_TRY_SOON
         )
+    last = parse_dt(state.get("last_open"))
+    lines.append("")
+    lines.append(Chat.LAST_OPEN.format(when=local(last)) if last else Chat.NEVER_OPENED)
     if state.get("last_silver"):
         lines.append(Chat.LAST_SILVER.format(silver=amount(state["last_silver"])))
     if state.get("opens"):
+        lines.append("")
         line = Chat.TOTAL_OPENS.format(opens=state["opens"])
         if state.get("silver_total"):
             line += Chat.TOTAL_SILVER.format(silver=amount(state["silver_total"]))
         lines.append(line)
-    if attempt_status(state):
+    if attempt_status(state) and attempt_status(state) != state.get("last_win"):
         lines.append(Chat.LAST_STATUS.format(status=attempt_status(state)))
     return "\n".join(lines)
 
@@ -229,7 +267,7 @@ def tail_log(lines: int = 15) -> str:
     if not LOG_FILE.exists():
         return Chat.EMPTY_LOG
     tail = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
-    return "\n".join(tail)[-3500:] or Chat.EMPTY_LOG
+    return Chat.LOG_HEAD + "\n" + "\n".join(tail)[-3500:] if tail else Chat.EMPTY_LOG
 
 
 def handle_command(text: str, account: users.Account, is_admin: bool) -> str:
@@ -243,6 +281,8 @@ def handle_command(text: str, account: users.Account, is_admin: bool) -> str:
     if command == "/last":
         state = read_state(account)
         win, opened = state.get("last_win"), parse_dt(state.get("last_open"))
+        if state.get("last_silver"):
+            win = Chat.LAST_SILVER.format(silver=amount(state["last_silver"]))
         if not win:
             return Chat.NEVER_OPENED_DOT
         return (
@@ -257,8 +297,7 @@ def handle_command(text: str, account: users.Account, is_admin: bool) -> str:
     if command == "/login":
         return Chat.LOGIN_HELP
     if command == "/version":
-        known = ", ".join(sorted(name for name, _ in Menu.ADMIN))
-        return Chat.VERSION.format(version=admin.version(), commands=known)
+        return Chat.VERSION.format(version=admin.version())
     return Chat.UNKNOWN
 
 
@@ -513,7 +552,7 @@ def answer_update(update: dict) -> None:
         accept_pasted(text, account, chat_id, message_id)
         return
 
-    log.info("команда от %s: %s", account.title, text[:80])
+    log.info("команда от %s: %s", account.title, command[:32] if command.startswith("/") else "текст")
 
     if command in ADMIN_ONLY and not is_admin:
         log.warning("%s просит админскую команду %s — отказано", account.title, command)
@@ -526,6 +565,10 @@ def answer_update(update: dict) -> None:
 
     if command in MANAGE:
         notify(MANAGE[command](args, chat_id), chat_id=chat_id)
+        return
+
+    if command in ("/check", "/run") and not account.profile_dir.exists():
+        notify(Chat.NO_SESSION_YET, chat_id=chat_id)
         return
 
     if command in SLOW_COMMANDS:
@@ -579,8 +622,8 @@ def accept_cookies(
         with urllib.request.urlopen(url, timeout=60) as response:
             raw = response.read().decode("utf-8")
         payload = json.loads(raw)
-    except Exception as exc:
-        return Chat.COOKIES_UNREADABLE.format(error=exc), False
+    except Exception:
+        return Chat.COOKIES_UNREADABLE, False
 
     if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
         return Chat.COOKIES_WRONG_SHAPE, False
@@ -591,4 +634,5 @@ def accept_cookies(
 
     hidden = delete_message(chat_id, message_id)
     log.info("получены куки от %s: записей %d", account.title, len(payload))
-    return import_for(account, cookies), hidden
+    answer = import_for(account, cookies)
+    return (answer if hidden else answer + Chat.SECRET_STAYS), hidden

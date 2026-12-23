@@ -21,7 +21,7 @@ from .config import (
     log,
     scaled,
 )
-from .fmt import amount, human_delta, now, parse_dt
+from .fmt import amount, human_delta, local, now, parse_dt
 from .state import read_state, record_open, schedule_at, schedule_next, write_state
 from .telegram import notify_owner
 from .texts import Chat
@@ -189,8 +189,9 @@ def on_success(payload) -> int:
     result = f"выпало {amount(silver)} серебра" if silver else "кейс открыт"
     log.info("УСПЕХ (%s): %s", users.current().title, result)
     record_open(silver, result, payload)
-    schedule_next(COOLDOWN_MIN + COOLDOWN_PAD, jitter=10)
-    notify_owner(Chat.PUSH_OPENED.format(result=result))
+    nxt = parse_dt(schedule_next(COOLDOWN_MIN + COOLDOWN_PAD, jitter=10))
+    notify_owner(Chat.PUSH_OPENED.format(result=result) +
+                 Chat.NEXT_AFTER.format(when=local(nxt), left=human_delta(nxt)))
     return 0
 
 
