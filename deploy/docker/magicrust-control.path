@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for Magic Rust admin requests
+
+[Path]
+PathExists=/opt/magicrust-bot/control/restart
+PathExists=/opt/magicrust-bot/control/update
+
+[Install]
+WantedBy=multi-user.target

@@ -75,3 +75,29 @@ class Replies(unittest.TestCase):
             with patch.object(users, "current", return_value=self.account):
                 t.notify_owner("result")
             send.assert_called_once()
+
+
+class Control(unittest.TestCase):
+    def test_control_access(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as work, patch.dict(os.environ, TG_CHAT_ID="123", MR_CONTROL_DIR=work), \
+                patch.object(t, "TG_OFFSET_FILE", Path(work)/"offset"), patch.object(t, "notify"), \
+                patch.object(users, "resolve", return_value=users.Account("123")):
+            for cmd in ("restart", "update"):
+                target = Path(work)/cmd
+                for uid, sender, chat_type, field in [
+                    (456, 456, "private", "message"), (123, 456, "private", "message"),
+                    (123, 123, "group", "message"), (123, 123, "private", "edited_message"),
+                    (123, 123, "private", "message"),
+                ]:
+                    self.assertFalse(target.exists())
+                    t.answer_update({"update_id": 45, field: {
+                        "chat": {"type": chat_type, "id": uid}, "from": {"id": sender},
+                        "text": "/" + cmd,
+                    }})
+                self.assertTrue(target.exists())
+                self.assertEqual(t.TG_OFFSET_FILE.read_text(), "46")
+                self.assertEqual(admin.privileged(cmd), Chat.ALREADY_QUEUED)
+            with self.assertRaises(ValueError):
+                admin.privileged("other")

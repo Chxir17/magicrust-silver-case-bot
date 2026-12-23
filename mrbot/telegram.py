@@ -559,6 +559,18 @@ def answer_update(update: dict) -> None:
         notify(Chat.ADMIN_ONLY, chat_id=chat_id)
         return
 
+    if command in ("/restart", "/update"):
+        sender = message.get("from") or {}
+        if (not is_admin or chat.get("type") != "private" or sender.get("is_bot")
+                or str(sender.get("id")) != chat_id or "edited_message" in update):
+            notify(Chat.ADMIN_ONLY, chat_id=chat_id)
+            return
+        # A service restart may interrupt polling before the batch is saved.
+        # Only acknowledge updates through this one, never the rest of the batch.
+        tmp = TG_OFFSET_FILE.with_suffix(".tmp")
+        tmp.write_text(str(update["update_id"] + 1), encoding="utf-8")
+        tmp.replace(TG_OFFSET_FILE)
+
     if command == "/cookies":
         send_cookie_tool(chat_id)
         return
@@ -574,7 +586,7 @@ def answer_update(update: dict) -> None:
     if command in SLOW_COMMANDS:
         ack, action = SLOW_COMMANDS[command]
         message_text = ack(args, account) if callable(ack) else ack
-        if message_text:
+        if message_text and not (command in ("/restart", "/update") and os.getenv("MR_CONTROL_DIR")):
             notify(message_text, chat_id=chat_id)
         notify(action(args, account), chat_id=chat_id)
         return

@@ -1,0 +1,10 @@
+[Unit]
+Description=Process a Magic Rust admin request
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/magicrust-control
+TimeoutStartSec=15min
+PrivateTmp=yes

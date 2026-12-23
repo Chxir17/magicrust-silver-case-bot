@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from . import users
 from .config import ROOT, log
@@ -109,7 +110,14 @@ def timer() -> str:
 
 def version() -> str:
     if os.getenv("MR_BUILD"):
-        return os.environ["MR_BUILD"]
+        version = os.environ["MR_BUILD"]
+        if os.getenv("MR_CONTROL_DIR"):
+            try:
+                result = Path("/app/report/latest").read_text(encoding="utf-8").strip()
+            except OSError:
+                return version
+            version += "\n\n🕒 Последняя операция\n" + result
+        return version
     code, output = execute(
         ["git", "-C", str(ROOT), "log", "-1", "--format=%h %s (%cd)", "--date=short"],
         timeout=30,
@@ -126,6 +134,18 @@ def update() -> str:
 
 
 def privileged(action: str) -> str:
+    if action not in ("restart", "update"):
+        raise ValueError("Invalid action")
+    control = os.getenv("MR_CONTROL_DIR")
+    if control:
+        try:
+            (Path(control) / action).touch(exist_ok=False)
+        except FileExistsError:
+            return Chat.ALREADY_QUEUED
+        except OSError:
+            log.exception("не удалось поставить в очередь %s", action)
+            return Chat.CONTROL_FAILED
+        return Chat.QUEUED.format(action=action)
     if not os.path.exists(ADMIN):
         return Chat.NEED_ROOT
     return run_command(["sudo", "-n", ADMIN, action])

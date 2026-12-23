@@ -385,6 +385,39 @@ Chrome подойдут `/paste`, вход через Steam или расшир�
 
 ### Команды /restart и /update
 
+Бот принимает эти команды только в личном чате от отправителя с ID из
+`TG_CHAT_ID`. Изменённые сообщения и команды из групп не выполняются.
+
+#### Docker и systemd
+
+В Docker используется отдельная служба на хосте. Контейнер Telegram создаёт
+пустой файл `restart` или `update`. Служба читает только имя файла.
+`/restart` перезапускает Telegram и таймер. `/update` получает master из
+Chxir17/magicrust-silver-case-bot, собирает образ, проверяет его и переключает
+обе службы. При ошибке запуска восстанавливает прежний образ. Результат
+последней операции доступен через `/version`.
+
+Для установки на хост с пользователем magicrust и службами Docker под systemd
+используйте файлы из `deploy/docker`. Установите Dockerfile в
+`/etc/magicrust/Dockerfile`, исполняемый magicrust-control в
+`/usr/local/sbin/`, а .path и .service в `/etc/systemd/system/` от root.
+В /opt/magicrust-bot создайте каталог control с владельцем magicrust и
+правами 0700, а также report с владельцем root и правами 0755.
+Обе службы запускают образ magicrust-bot:live. Только контейнеру Telegram
+добавьте следующие параметры docker run.
+
+```
+-e MR_CONTROL_DIR=/app/control
+-v /opt/magicrust-bot/control:/app/control:Z
+-v /opt/magicrust-bot/report:/app/report:ro,Z
+```
+
+После подготовки образа и служб выполните `systemctl daemon-reload` и
+`systemctl enable --now magicrust-control.path`. Изменения Dockerfile,
+зависимостей и служб устанавливаются администратором хоста отдельно.
+
+#### Установка без Docker
+
 Им нужны права root, которых у сервиса нет. По умолчанию бот отвечает, что помощник
 не установлен, — остальные команды при этом работают. Чтобы включить:
 

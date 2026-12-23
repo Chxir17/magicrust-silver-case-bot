@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Root-owned host helper. Never execute commands or read arguments from the queue.
+set -euo pipefail
+base=/opt/magicrust-bot
+cd "$base"
+if [[ -f control/update ]]; then
+    action=update
+elif [[ -f control/restart ]]; then
+    action=restart
+else
+    exit 0
+fi
+rm -f -- "control/$action"
+report() {
+    printf '%s · %s\n' "$(date -u '+%d.%m %H:%M UTC')" "$1" > report/.next
+    mv -fT report/.next report/latest
+}
+trap 'report "Не удалось выполнить /$action. Проверьте журнал magicrust-control."' ERR
+report "Выполняется /$action"
+# Let the bot return its acknowledgement before stopping the container.
+sleep 3
+if [[ $action == update ]]; then
+    dir=$(mktemp -d /opt/magicrust-build.XXXXXXXX)
+    trap 'rm -rf -- "$dir"' EXIT
+    chmod 711 "$dir"
+    install -d -m700 -o magicrust -g magicrust "$dir/src"
+    runuser -u magicrust -- git clone --quiet --depth=1 --branch master \
+        https://github.com/Chxir17/magicrust-silver-case-bot.git "$dir/src"
+    rev=$(runuser -u magicrust -- git -C "$dir/src" rev-parse --short=12 HEAD)
+    [[ $rev =~ ^[0-9a-f]{12,40}$ ]] || exit 1
+    current=$(docker image inspect -f '{{.Id}}' magicrust-bot:live)
+    if docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$current" | grep -Fxq "MR_BUILD=$rev" &&
+       [[ $(docker inspect -f '{{.Image}}' magicrust-telegram 2>/dev/null || true) == "$current" ]]; then
+        report "Уже установлена последняя версия · $rev"
+        exit 0
+    fi
+    # Fixed Dockerfile and restricted build context. No credentials or host state.
+    runuser -u magicrust -- git -C "$dir/src" archive HEAD bot.py mrbot tools tests > "$dir/source.tar"
+    mkdir "$dir/build"
+    if tar -tvf "$dir/source.tar" | grep -vE "^[-d]" >/dev/null; then
+        report "Сборка остановлена. Недопустимый тип файла."
+        exit 1
+    fi
+    tar -xf "$dir/source.tar" -C "$dir/build" --no-same-owner
+    chmod -R a+rX "$dir/build"
+    docker build --build-arg BOT_UID="$(id -u magicrust)" --build-arg BOT_GID="$(id -g magicrust)" \
+        --build-arg REVISION="$rev" -f /etc/magicrust/Dockerfile -t "magicrust-bot:$rev" "$dir/build"
+    docker run --rm --network none --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "$dir/build/tests:/tests:ro,Z" --entrypoint python "magicrust-bot:$rev" -m unittest discover -s /tests
+    docker run --rm --network none --cap-drop=ALL --entrypoint python "magicrust-bot:$rev" -c 'from mrbot import cli, telegram'
+    docker tag "$current" magicrust-bot:previous
+    docker tag "magicrust-bot:$rev" magicrust-bot:live
+fi
+restart_bot() {
+    systemctl restart magicrust-case.timer magicrust-telegram.service || return 1
+    for _ in {1..30}; do
+        if docker logs magicrust-telegram 2>&1 | grep -q 'слушаю Telegram как' &&
+            systemctl is-active --quiet magicrust-telegram.service &&
+            systemctl is-active --quiet magicrust-case.timer; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+if restart_bot; then
+    if [[ $action == update ]]; then
+        report "Обновлено · $rev"
+    else
+        report "Бот и таймер перезапущены"
+    fi
+elif [[ $action == update ]]; then
+    docker tag "$current" magicrust-bot:live
+    restart_bot
+    report "Сбой обновления. Восстановлена предыдущая версия."
+    exit 1
+else
+    report "Не удалось подтвердить перезапуск."
+    exit 1
+fi
